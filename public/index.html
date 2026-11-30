@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#161d1c"><meta name="description" content="A two-player game of cards and quick reflexes. Host a table or join a friend.">
+<meta name="theme-color" content="#161d1c"><meta name="description" content="A last-player-standing card game for two to five. Host a table or join a friend.">
 <title>Card War · The Card Room</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -11,8 +11,8 @@
 <section class="table" aria-label="Card War table">
 <div class="tabletop"><span class="tabletag"><i></i><span id="table-label">Open table</span></span><span class="suitline" aria-hidden="true">♠ <b>♥</b> ♣ <b>♦</b></span></div>
 <div id="lobby" class="lobby">
-<div class="intro"><h1>Card<br><em>War</em></h1><p>A two-player game of quick draws<br>and quicker reflexes.</p>
-<div class="lobby-controls"><button class="gold" id="host">Host a game</button><button class="outline" id="openjoin">Join a game</button></div>
+<div class="intro"><h1>Card<br><em>War</em></h1><p>Two to five players. One pile.<br>Be the last player standing.</p>
+<button class="gold" id="discord-join" hidden>Join Discord table</button><div class="lobby-controls"><button class="gold" id="host">Host a game</button><button class="outline" id="openjoin">Join a game</button></div>
 <form id="joinform" hidden>
   <div class="seat-fields"><label>Your name<input id="playername" maxlength="24" autocomplete="nickname" required placeholder="Enter your name"></label>
   <label id="codefield">Room code<input id="code" placeholder="ABCDE" maxlength="5" autocapitalize="characters" autocomplete="off" pattern="[A-Za-z2-9]{5}"></label></div>
@@ -22,12 +22,12 @@
 <div class="fan" aria-hidden="true"><div class="artcard backcard"><div class="backpattern"><span>♠</span></div></div><div class="artcard redcard"><span class="corner">10<small>♥</small></span><div class="pips" id="pips"></div><span class="corner foot">10<small>♥</small></span></div><div class="artcard acecard"><span class="corner">A<small>♠</small></span><b class="bigpip">♠</b><span class="corner foot">A<small>♠</small></span></div></div>
 </div>
 <div id="room" hidden><div class="gamehead"><h2 id="roomtitle">Your table</h2><button class="textbtn" id="leave">Leave table</button></div>
-<div id="waiting" hidden><p>Invite the second player to join with this room code.</p><strong id="roomcode"></strong><div><button class="outline" id="copy">Copy room code</button></div></div>
+<div id="confirm-leave" hidden>Leave your seat? <button class="outline" id="stay">Stay</button> <button class="outline" id="exit">Leave</button></div>
+<div id="waiting" hidden><p id="invite"></p><div id="browser-invite"><strong id="roomcode"></strong><button class="outline" id="copy">Copy room code</button></div>
+<p id="roster"></p><button class="gold" id="start">Deal cards</button></div>
 <div id="board" hidden>
-  <div class="scoreboard" aria-label="Room scoreboard">
-    <div class="player-score" id="score0"><div><strong class="player-name"></strong><small class="card-count"></small></div><div class="win-total"><b>0</b><small>Wins</small></div></div>
-    <div class="player-score" id="score1"><div><strong class="player-name"></strong><small class="card-count"></small></div><div class="win-total"><b>0</b><small>Wins</small></div></div>
-  </div>
+  <div class="scoreboard" aria-label="Room scoreboard" id="scores"></div>
+  <template id="score-template"><div class="player-score"><div><strong class="player-name"></strong><small class="card-count"></small></div><div class="win-total"><b>0</b><small>Wins</small></div></div></template>
   <div id="liveplay"><div class="playarea"><div id="played" aria-label="Recent flips, oldest first"></div><p id="pilecount"></p></div>
   <div class="actionline"><button class="outline" id="flip">Flip card</button><button class="gold" id="claim">Claim pile <kbd>Space</kbd></button></div></div>
   <section id="result" hidden aria-labelledby="result-title">
@@ -39,7 +39,7 @@
   <p class="gamemsg" id="message" role="status"></p>
 </div></div>
 <p id="notice" role="status"></p>
-<div class="tablefoot"><span>2 players</span><i>◆</i><span>52 cards</span><i>◆</i><span>1 pile</span></div>
+<div class="tablefoot"><span>2–5 players</span><i>◆</i><span>26 cards each</span><i>◆</i><span>1 pile</span></div>
 </section>
 <section id="rules"><div class="ruleshead"><h2>When to claim</h2><span>Press <kbd>Space</kbd> or tap <strong>Claim pile</strong></span></div>
 <div class="rulegrid">
@@ -47,6 +47,6 @@
 <article><div class="sample"><b>Q<span>♣</span></b><b class="red">Q<span>♦</span></b></div><h3>Pair</h3><p>The last two ranks match.</p></article>
 <article><div class="sample"><b class="red">3<span>♥</span></b><b>7<span>♠</span></b></div><h3>Sum of ten</h3><p>The last two values add to 10.</p></article>
 <article><div class="sample"><b>4<span>♠</span></b><b class="red">2<span>♦</span></b><b>4<span>♣</span></b></div><h3>Sandwich</h3><p>One card sits between matching ranks.</p></article>
-</div><details><summary>Turns, penalties &amp; winning</summary><p>Each player starts with 26 shuffled cards. Take turns flipping a card. Either player can claim a match until the next flip. The first claim received wins the entire pile, and its winner flips next. Aces count as 1. Face cards count for pairs and sandwiches only.</p><p>A false claim puts two of your cards face down beneath the pile, or your remaining card if you have only one. If your final flip misses, you lose. If it matches, you can stay in by claiming before your opponent flips or claims.</p></details>
+</div><details><summary>Turns, penalties &amp; winning</summary><p>Every player starts with 26 shuffled cards. Four players use two full decks. Take turns flipping a card. Any player still in the round can claim a match until the next flip. The first claim received wins the entire pile, and its winner flips next. Aces count as 1. Face cards count for pairs and sandwiches only.</p><p>A false claim puts two of your cards face down beneath the pile, or your remaining card if you have only one. If your final flip misses, you are out. If it matches, claim before the next flip or another player’s claim to stay in. Eliminated players can watch and play again next round. The last player standing wins.</p></details>
 </section></main>
 </body></html>

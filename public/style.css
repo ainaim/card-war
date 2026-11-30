@@ -47,3 +47,7 @@ header,main{width:min(1160px,92%);margin:auto}header{display:flex;align-items:ce
 @keyframes draw-in{from{transform:translateY(-9px) rotate(-4deg);opacity:.72}}
 @media(max-width:520px){.scoreboard{gap:6px}.player-score{gap:4px;padding:9px}.player-name{font-size:1rem}.win-total{padding-left:7px}.seat-fields{max-width:62%}.seat-fields input{max-width:100%}}
 @media(prefers-reduced-motion:reduce){.result-art i,.victory .result-art i,.defeat .result-art i,.victory .sparks,.playingcard:last-child{animation:none}button{transition:none}}
+.scoreboard{grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}
+#roster{overflow-wrap:anywhere}
+#confirm-leave{padding:12px;text-align:center;background:#123e34;border-radius:8px}
+@media(max-width:520px){.scoreboard{grid-template-columns:repeat(2,minmax(0,1fr))}}

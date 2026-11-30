@@ -1,15 +1,24 @@
-# Card War
+# Card War for Discord
 
-From this directory, run `npm start` with Node.js 18 or newer. There are no packages to install. The server prints its local and network addresses. Set `PORT` to change the default port of 3000.
+A last-player-standing Activity for two to five players. Open Card War together in Discord to share a table and use your Discord display names. The first person seated is the host and chooses **Deal cards** when everyone is in. The same build supports browser play with names and room codes.
 
-Open the game in the host's browser and choose **Host a game**. On another device on the same network, open the host's reachable network address, choose **Join a game**, and enter the five-character room code. Both players must reach the same running server. For play across networks, run the server on a mutually reachable host. With WSL or a VM, the guest IP may need port forwarding on the host computer.
+## Run locally
 
-Flip on your turn. Press **Space** or tap **Claim pile** when a ten, pair, sum of ten, or sandwich appears. Suits never matter. Aces are one and face cards only participate in rank matches. The server awards the pile to the first valid claim it receives for the displayed table. The winner adds the cards to the bottom of their deck and flips next.
+Use Node.js 20 or newer. Run `npm ci`, then `npm start`. Open <http://localhost:3000>. To test with friends on the same network, share the host computer’s reachable address and the room code. Set `PORT` to use a different port. Run `npm test` for the rule and multiplayer server tests.
 
-False claims bury two cards, or the last card available. They never change the visible pattern. A player with an empty deck loses when they need to flip, or when their last flip misses. A matching final flip stays claimable until the next flip or claim.
+## Launch inside Discord
 
-Refreshing the same tab restores the seat. Leaving an active game concedes it. Restarting the server clears rooms. Disconnected rooms expire after an hour.
+1. Create a Discord application, enable **Activities**, and enable the desktop and mobile platforms you intend to test. Under **OAuth2**, add the redirect URI used by Discord’s Activity setup guide (for example `https://127.0.0.1`). [Discord Activity setup guide](https://docs.discord.com/developers/activities/building-an-activity)
+2. Create a Render Web Service for the `discord` branch of this repository. Use `npm ci` as the build command and `npm start` as the start command. Set `DISCORD_CLIENT_ID` to the application ID and `DISCORD_CLIENT_SECRET` to its OAuth2 client secret in the service’s environment. The server exchanges authorization codes and reads the player’s Discord profile. Only the public application ID is served by the configuration endpoint.
+3. In **Activities → URL Mappings**, map the root prefix `/` to that service’s hostname. The page, SDK bundle and game API all use this mapping.
+4. Enable Developer Mode in Discord, open the App Launcher, and launch the Activity in a channel. Have your playtesters join the same running Activity. For an early, undistributed Activity, use accounts with access to the developer app. Each launch instance has its own room. [Discord multiplayer guide](https://docs.discord.com/developers/activities/development-guides/multiplayer-experience)
 
-Run `npm test` to check the rules.
+## At the table
 
-Enter a display name when hosting or joining. Each table tracks rounds won alongside the players’ remaining cards. Both players can choose **Play again** after a round to keep the same seats and score. Each rematch deals 26 fresh cards per player and alternates who opens. Leaving an active game awards the opponent a win and ends the series.
+Each player gets 26 shuffled cards. Two players use one deck and four use two decks. Three players get 78 cards from two shuffled decks. Five get 130 from three. The unused 26 cards in odd-sized games stay out of play.
+
+Flip on your turn. Anyone still in the round can press **Space** or tap **Claim pile** for a ten, pair, sum of ten, or sandwich. Aces count as one. Face cards can match by rank. The first valid claim received for the visible flip takes the whole pile and flips next. A false claim buries two cards, or the last one available.
+
+A missed final flip eliminates its player. A matching final flip gives them until the next flip or someone else’s claim to recover. Eliminated players can watch. The last player standing earns one win. When everyone still seated chooses **Play again**, the server deals fresh hands and rotates the opener.
+
+Leaving forfeits your seat and puts your remaining cards under the pile. The next seated player takes over if the host leaves. Reopening the same Discord Activity restores your seat during a two-minute disconnect window. In a browser, refresh the same tab to reconnect. Rooms and scores live in the server process and reset when the service restarts.

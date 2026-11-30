@@ -1,144 +1,190 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { randomBytes, randomInt } from 'node:crypto';
-import { networkInterfaces } from 'node:os';
-import { deal, play } from './game.js';
+import { deal, forfeit, MAX_PLAYERS, play } from './game.js';
+import { discordPlayer } from './discord.js';
 
 const rooms = new Map();
+const instances = new Map();
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const token = () => randomBytes(24).toString('hex');
 const assets = new Map(Object.entries({
-  '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'],
-  '/style.css': ['style.css', 'text/css']
+  '/':['index.html','text/html'], '/app.js':['app.js','text/javascript'],
+  '/activity.bundle.js':['activity.bundle.js','text/javascript'], '/style.css':['style.css','text/css']
 }));
-const json = (res, status, body) => {
+function json(res, status, data) {
   res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'});
-  res.end(JSON.stringify(body));
-};
-function snapshot(r) {
-  const g = r.game;
-  return {code:r.code, rev:r.rev, seated:r.keys.length,
-    names:r.names, scores:r.scores, round:r.round, ready:r.ready, departed:r.departed, game:g && {
-    counts:g.hands.map(h => h.length), cards:g.pile.slice(-3), size:g.pile.length + g.buried.length,
-    turn:g.turn, winner:g.winner, message:g.message
-  }};
-}
-function publish(r) {
-  r.rev++;
-  r.touched = Date.now();
-  const msg = 'data: ' + JSON.stringify(snapshot(r)) + '\n\n';
-  for (const stream of r.streams) stream.write(msg);
+  res.end(JSON.stringify(data));
 }
 async function body(req) {
-  let data = '';
+  let text = '';
   for await (const chunk of req) {
-    data += chunk;
-    if (data.length > 2048) throw Error('Request too large.');
+    text += chunk;
+    if (text.length > 2048) throw Error('Request too large.');
   }
-  return JSON.parse(data || '{}');
+  return JSON.parse(text || '{}');
 }
-function playerName(data) {
+function nameFrom(data) {
   const name = typeof data?.name === 'string' ? data.name.trim() : '';
-  if (!name || name.length > 24 || /[\u0000-\u001f\u007f]/.test(name)) {
-    throw Error('Enter a name between 1 and 24 characters.');
-  }
+  if (!name || name.length > 24 || /[\u0000-\u001f\u007f]/.test(name)) throw Error('Enter a name between 1 and 24 characters.');
   return name;
 }
-
+function createRoom(instance = null) {
+  let code;
+  do { code = Array.from({length:5}, () => alphabet[randomInt(alphabet.length)]).join(''); } while (rooms.has(code));
+  const room = {code, instance, seats:[], host:0, round:0, rev:0, game:null, listeners:new Set()};
+  rooms.set(code, room);
+  if (instance) instances.set(instance, room);
+  return room;
+}
+function occupied(room) {
+  return room.seats.flatMap((seat, i) => seat.key ? [i] : []);
+}
+function takeSeat(room, name, id = null) {
+  const existing = id ? room.seats.findIndex(s => s.key && s.id === id) : -1;
+  if (existing >= 0) {
+    const seat = room.seats[existing];
+    seat.seen = Date.now();
+    return {code:room.code, key:seat.key, player:existing};
+  }
+  if (room.game) throw Error('This round has started. Join a new table or wait for the next lobby.');
+  let player = room.seats.findIndex(s => !s.key);
+  if (player < 0) player = room.seats.length;
+  if (player >= MAX_PLAYERS) throw Error('All five seats are taken.');
+  const key = randomBytes(24).toString('hex');
+  room.seats[player] = {name, id, key, wins:0, ready:false, seen:Date.now()};
+  publish(room);
+  return {code:room.code, key, player};
+}
+function snapshot(room) {
+  const g = room.game;
+  return {code:room.code, rev:room.rev, host:room.host, round:room.round,
+    players:room.seats.map(s => ({name:s.name, wins:s.wins, ready:s.ready, present:!!s.key})),
+    game:g && {counts:g.hands.map(h => h.length), cards:g.pile.slice(-3), size:g.buried.length + g.pile.length,
+      alive:g.alive, turn:g.turn, winner:g.winner, message:g.message}
+  };
+}
+function publish(room) {
+  room.rev++;
+  for (const callback of room.listeners) callback();
+}
 function startRound(room) {
-  const opener = room.round % 2;
+  const members = occupied(room);
+  if (members.length < 2) throw Error('At least two players are needed.');
+  room.game = deal(members, members[room.round % members.length]);
   room.round++;
-  room.ready = [false, false];
-  room.game = deal(opener, room.names[opener]);
+  for (const seat of room.seats) seat.ready = false;
+}
+function checkReady(room) {
+  const members = occupied(room);
+  if (!members.length || !members.every(i => room.seats[i].ready)) return;
+  if (members.length > 1) startRound(room);
+  else room.game = null;
+}
+function leave(room, i) {
+  const member = room.seats[i];
+  member.key = null;
+  member.ready = false;
+  const members = occupied(room);
+  if (room.host === i) room.host = members[0];
+  if (!members.length) {
+    rooms.delete(room.code);
+    if (room.instance) instances.delete(room.instance);
+  } else if (room.game && room.game.winner === null) {
+    forfeit(room.game, i);
+    room.game.message = member.name + ' left the table.';
+    if (room.game.winner !== null) room.seats[room.game.winner].wins++;
+  } else if (room.game) checkReady(room);
+  publish(room);
+}
+
+// A held HTTP request returns as soon as the table changes, including through Discord's proxy.
+function watch(room, member, res, since) {
+  const reply = () => {
+    cleanup();
+    if (member.key) json(res, 200, snapshot(room));
+    else json(res, 403, {error:'Your seat has closed.'});
+  };
+  const timeout = setTimeout(reply, 16000);
+  function cleanup() {
+    clearTimeout(timeout);
+    room.listeners.delete(reply);
+    res.off('close', cleanup);
+  }
+  if (since !== String(room.rev)) return reply();
+  room.listeners.add(reply);
+  res.once('close', cleanup);
 }
 
 const server = http.createServer(async (req,res) => {
   try {
-    const url = new URL(req.url,'http://localhost');
+    const url = new URL(req.url, 'http://localhost');
     const asset = assets.get(url.pathname);
     if (asset && req.method === 'GET') {
-      const file = await readFile(new URL('./public/' + asset[0],import.meta.url));
-      res.writeHead(200,{'Content-Type':asset[1] + '; charset=utf-8'}).end(file);
-      return;
+      const file = await readFile(new URL('./public/' + asset[0], import.meta.url));
+      return res.writeHead(200,{'Content-Type':asset[1] + '; charset=utf-8'}).end(file);
     }
-    if (url.pathname === '/api/host' && req.method === 'POST') {
-      const name = playerName(await body(req));
-      let code;
-      do {code = Array.from({length:5}, () => alphabet[randomInt(alphabet.length)]).join('');} while (rooms.has(code));
-      const r = {code, keys:[token()], names:[name], scores:[0,0], round:0, ready:[false,false], departed:null, game:null, rev:0, streams:new Set(), touched:Date.now()};
-      rooms.set(code,r);
-      return json(res,201,{code,key:r.keys[0],player:0});
+    if (req.method === 'GET' && url.pathname === '/api/config') {
+      return json(res,200,{clientId:process.env.DISCORD_CLIENT_ID || ''});
     }
-    const parts = /^\/api\/([A-Z2-9]{5})\/(join|events|move|leave|rematch)$/.exec(url.pathname);
-    const room = parts && rooms.get(parts[1]);
-    if (!room) return json(res,404,{error:'Room not found. Check the five-character code.'});
-    const route = parts[2];
-    if (route === 'join' && req.method === 'POST') {
-      const name = playerName(await body(req));
-      if (!rooms.has(room.code)) throw Error('This room has closed.');
-      if (room.keys.length === 2) throw Error('Both seats are taken.');
-      room.keys.push(token());
-      room.names.push(name);
-      startRound(room);
-      publish(room);
-      return json(res,200,{code:room.code,key:room.keys[1],player:1});
+    if (req.method === 'POST' && url.pathname === '/api/activity') {
+      const {code, instance} = await body(req);
+      if (typeof instance !== 'string' || !/^[\w-]{1,128}$/.test(instance)) throw Error('Invalid Discord Activity instance.');
+      const user = await discordPlayer(code);
+      const room = instances.get(instance) || createRoom(instance);
+      return json(res,200,{seat:takeSeat(room,user.name,user.id), access_token:user.access_token});
     }
-    const player = room.keys.indexOf(req.headers.authorization?.replace(/^Bearer /,''));
-    if (player < 0) return json(res,403,{error:'This device has no seat in the room.'});
-    if (route === 'leave' && req.method === 'POST') {
-      if (!room.game) rooms.delete(room.code);
-      else if (room.departed === null) {
-        room.departed = player;
-        if (room.game.winner === null) {
-          room.game.winner = 1 - player;
-          room.scores[room.game.winner]++;
-        }
-        room.game.message = room.names[player] + ' left the table.';
-        publish(room);
-      }
+    if (req.method === 'POST' && url.pathname === '/api/host') {
+      const name = nameFrom(await body(req));
+      return json(res,201,takeSeat(createRoom(),name));
+    }
+
+    const parts = /^\/api\/([A-Z2-9]{5})\/(join|state|start|move|leave|rematch)$/.exec(url.pathname);
+    if (!parts) return json(res,404,{error:'Unknown action.'});
+    const [,code,route] = parts;
+    const data = req.method === 'POST' ? await body(req) : {};
+    const room = rooms.get(code);
+    if (!room) return json(res,404,{error:'Room not found.'});
+    if (req.method === 'POST' && route === 'join') {
+      if (room.instance) throw Error('Join this table inside Discord.');
+      return json(res,200,takeSeat(room,nameFrom(data)));
+    }
+    const key = req.headers.authorization?.replace(/^Bearer /,'');
+    const player = room.seats.findIndex(s => s.key && s.key === key);
+    if (player < 0) return json(res,403,{error:'This device has no seat here.'});
+    const member = room.seats[player];
+    member.seen = Date.now();
+    if (req.method === 'GET' && route === 'state') return watch(room, member, res, url.searchParams.get('since'));
+    if (req.method !== 'POST') return json(res,405,{error:'Unsupported method.'});
+    if (route === 'leave') {
+      leave(room,player);
       return json(res,200,{});
     }
-    if (route === 'events' && req.method === 'GET') {
-      res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no'});
-      res.write('data: ' + JSON.stringify(snapshot(room)) + '\n\n');
-      room.streams.add(res);
-      const beat = setInterval(() => res.write(': keepalive\n\n'),15000);
-      res.on('close',() => { clearInterval(beat); room.streams.delete(res); room.touched = Date.now(); });
-      return;
-    }
-    if (route === 'rematch' && req.method === 'POST') {
-      const data = await body(req);
-      if (!room.game || room.game.winner === null || room.round !== data.round || room.departed !== null) {
-        throw Error('This round is no longer open for a rematch.');
-      }
-      if (!room.ready[player]) {
-        room.ready[player] = true;
-        if (room.ready.every(Boolean)) startRound(room);
-        publish(room);
-      }
-      return json(res,200,snapshot(room));
-    }
-    if (route === 'move' && req.method === 'POST') {
-      const data = await body(req);
-      if (!room.game) throw Error('Waiting for player 2.');
+    if (route === 'start') {
+      if (room.host !== player || room.game) throw Error('Only the host can start from the lobby.');
+      startRound(room);
+    } else if (route === 'rematch') {
+      if (!room.game || room.game.winner === null || room.round !== data.round) throw Error('This round is no longer open for a rematch.');
+      if (member.ready) return json(res,200,snapshot(room));
+      member.ready = true;
+      checkReady(room);
+    } else if (route === 'move') {
+      if (!room.game) throw Error('Waiting for the deal.');
       if (data.rev !== room.rev) return json(res,409,{error:'The table changed before your move arrived.',state:snapshot(room)});
-      play(room.game,player,data.action,room.names[player]);
-      if (room.game.winner !== null) room.scores[room.game.winner]++;
-      publish(room);
-      return json(res,200,snapshot(room));
-    }
-    json(res,404,{error:'Unknown action.'});
-  } catch (error) {json(res,400,{error:error.message});}
+      play(room.game,player,data.action,member.name);
+      if (room.game.winner !== null) room.seats[room.game.winner].wins++;
+    } else return json(res,404,{error:'Unknown action.'});
+    publish(room);
+    return json(res,200,snapshot(room));
+  } catch (error) {
+    json(res,400,{error:error.message});
+  }
 });
+
 setInterval(() => {
-  for (const [code,r] of rooms) {
-    if (!r.streams.size && Date.now() - r.touched > 3600000) rooms.delete(code);
+  for (const room of rooms.values()) {
+    for (const i of occupied(room)) {
+      if (Date.now() - room.seats[i].seen > 120000) leave(room,i);
+    }
   }
-},60000).unref();
-server.listen(Number(process.env.PORT || 3000),'0.0.0.0',() => {
-  const port = server.address().port;
-  console.log('Card War: http://localhost:' + port);
-  for (const net of Object.values(networkInterfaces()).flat()) {
-    if (net.family === 'IPv4' && !net.internal) console.log('Network: http://' + net.address + ':' + port);
-  }
-});
+},15000).unref();
+server.listen(Number(process.env.PORT || 3000),'0.0.0.0',() => console.log('Card War listening on port ' + server.address().port));

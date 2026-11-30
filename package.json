@@ -2,6 +2,17 @@
   "name": "card-war",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node server.js", "test": "node --test" },
-  "engines": { "node": ">=18" }
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "build": "esbuild client/activity.js --bundle --format=esm --minify --outfile=public/activity.bundle.js",
+    "prestart": "npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@discord/embedded-app-sdk": "2.5.0",
+    "esbuild": "0.28.2"
+  }
 }

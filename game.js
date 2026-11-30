@@ -1,13 +1,21 @@
 import { randomInt } from 'node:crypto';
 
-export function deal(opener = 0, name = 'Player ' + (opener + 1)) {
-  const cards = Array.from({ length: 52 }, (_, i) => i);
+export const MAX_PLAYERS = 5;
+
+export function deal(seats, opener) {
+  const deckCount = Math.ceil(seats.length / 2);
+  const cards = Array.from({ length: deckCount * 52 }, (_, i) => i % 52);
   for (let i = cards.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
     [cards[i], cards[j]] = [cards[j], cards[i]];
   }
-  return { hands: [cards.slice(0, 26), cards.slice(26)], pile: [], buried: [],
-    turn: opener, winner: null, finalChance: null, message: name + ' opens the pile.' };
+  const hands = Array.from({length: MAX_PLAYERS}, () => []);
+  const first = seats.indexOf(opener);
+  cards.slice(0, 26 * seats.length).forEach((card, i) => hands[seats[(first + i) % seats.length]].push(card));
+  return {
+    hands, alive: hands.map(hand => hand.length > 0), lastChance: new Set(),
+    turn: opener, winner: null, pile: [], buried: [], message: 'The cards are dealt.'
+  };
 }
 
 const rank = card => card % 13 + 1;
@@ -21,32 +29,64 @@ export function match(pile) {
   return null;
 }
 
-export function play(game, player, action, name = 'Player ' + (player + 1)) {
-  const other = 1 - player;
+function checkWinner(game) {
+  if (game.alive.filter(Boolean).length === 1) game.winner = game.alive.indexOf(true);
+}
+
+// Skip vacant seats. An empty deck reached after an off-turn penalty can
+// recover if the current flip matches, until another player flips or claims.
+function passTurn(game, after) {
+  checkWinner(game);
+  for (let step = 1; step <= game.hands.length && game.winner === null; step++) {
+    const next = (after + step) % game.hands.length;
+    if (!game.alive[next]) continue;
+    if (game.hands[next].length) {
+      game.turn = next;
+      return;
+    }
+    if (match(game.pile)) game.lastChance.add(next);
+    else {
+      game.alive[next] = false;
+      checkWinner(game);
+    }
+  }
+}
+
+function closeClaimWindow(game, claimant) {
+  for (const i of game.lastChance) {
+    if (i !== claimant) game.alive[i] = false;
+  }
+  game.lastChance.clear();
+  checkWinner(game);
+}
+
+export function forfeit(game, player) {
+  if (game.winner !== null || !game.alive[player]) return;
+  game.buried.unshift(...game.hands[player].splice(0));
+  game.alive[player] = false;
+  game.lastChance.delete(player);
+  checkWinner(game);
+  if (game.turn === player) passTurn(game, player);
+}
+
+export function play(game, player, action, name) {
+  if (game.winner !== null || !game.alive[player]) throw Error('You cannot act in this round.');
   const hand = game.hands[player];
-  if (game.winner !== null) throw Error('This game is over.');
   if (action === 'flip') {
-    if (player !== game.turn) throw Error('Wait for your turn.');
-    if (!hand.length) throw Error('Your deck is empty.');
-    const previousChance = game.finalChance;
+    if (player !== game.turn || !hand.length) throw Error('Wait for your turn.');
+    closeClaimWindow(game);
     game.pile.push(hand.shift());
-    const matched = match(game.pile);
-    game.turn = other;
     game.message = name + ' flipped a card.';
-    if (previousChance !== null) game.winner = 1 - previousChance;
-    else if (!hand.length && !matched) game.winner = other;
-    else if (!hand.length) {
-      game.finalChance = player;
-      game.message = 'Last card matched! Claim before the next flip.';
+    if (!hand.length && game.winner === null) {
+      if (match(game.pile)) {
+        game.lastChance.add(player);
+        game.message = name + ' has one last chance to claim.';
+      } else {
+        game.alive[player] = false;
+        game.message = name + ' is out.';
+      }
     }
-    // A penalty can empty the next player's deck. They may recover on this flip.
-    if (!game.hands[other].length && game.winner === null && hand.length) {
-      if (matched) {
-        game.turn = player;
-        game.finalChance = other;
-        game.message = 'Last chance to claim before the next flip.';
-      } else game.winner = player;
-    }
+    passTurn(game, player);
     return;
   }
   if (action !== 'claim' || !game.pile.length) throw Error('Flip a card first.');
@@ -56,15 +96,17 @@ export function play(game, player, action, name = 'Player ' + (player + 1)) {
     hand.push(...game.buried, ...game.pile);
     game.buried = [];
     game.pile = [];
-    game.finalChance = null;
+    closeClaimWindow(game, player);
     game.turn = player;
     game.message = name + ' claimed ' + total + ' with a ' + rule.toLowerCase() + '.';
-    if (!game.hands[other].length) game.winner = player;
   } else {
     if (!hand.length) throw Error('Your deck is empty.');
     const paid = hand.splice(0, 2);
     game.buried.unshift(...paid);
     game.message = 'False claim. ' + name + ' paid ' + paid.length + (paid.length === 1 ? ' card.' : ' cards.');
-    if (!hand.length && player === game.turn) game.winner = other;
+    if (!hand.length && player === game.turn) {
+      game.alive[player] = false;
+      passTurn(game, player);
+    }
   }
 }
